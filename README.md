@@ -1,50 +1,66 @@
-# Stock Intelligence — Stock Market Prediction and Analytics
+# Stock Intelligence — Leakage-Aware ML & Explainable Stock Research Dashboard
 
-Runnable Python + Streamlit educational stock forecasting application.
+## What It Is
 
-## Quickstart (Windows PowerShell / terminal in this folder)
+A Python + Streamlit educational stock research dashboard with two views:
+
+- **Beginner Mode**: Translates model probabilities, annualized volatility, rough-month drawdown estimates, market regime, and SHAP drivers into plain English, with an optional Gemini AI briefing, recent news conflict checker, fee-aware "What If I Invested?" simulator, glossary, and multi-stock comparator.
+- **Quant Mode**: Exposes chronological train/validation/test splits, 5-fold walk-forward cross-validation, Brier scores, Platt probability calibration with reliability diagrams, local/global SHAP attributions, downloadable held-out predictions, fee-and-slippage backtesting, and stock comparison analytics.
+
+Live market data is loaded via `yfinance` (supporting US tickers, `.NS` NSE tickers, and indices) or via local OHLCV CSV upload.
+
+## Key Features
+
+- **`ml_core.py`**: Leakage-aware feature engineering (18 price/volume indicators), classification across Logistic Regression, Random Forest, HistGradientBoosting, and XGBoost alongside a Majority Baseline, 5-fold `TimeSeriesSplit(gap=1)` walk-forward CV, Brier score evaluation, Platt (`sigmoid`) calibration via `CalibratedClassifierCV(FrozenEstimator(...))`, `SHAP` (`LinearExplainer` / `TreeExplainer`) local and global explanations, fee-aware `run_backtest()`, and deterministic beginner glossaries/summaries.
+- **`ai_briefing.py`**: Optional `gemini-3.5-flash-lite` structured JSON briefing (`MarketBriefing` Pydantic schema) grounded strictly in computed metrics, paired with regex advice-blocking guardrails (`passes_guardrails`) and an offline deterministic fallback.
+- **`news_sentiment.py`**: Parses `yfinance`'s nested news schema (`STORY` items), classifies headline sentiment and event types via Gemini or a deterministic keyword fallback, and runs `detect_signal_conflict()` to flag disagreements between price-model direction and recent headlines.
+- **`comparator.py`**: Aligns timezone-naive/aware price series across shared trading dates (`align_close_prices`), computes Growth-of-100 curves, underwater drawdowns, CAGR/Sharpe/volatility metrics, a daily return correlation heatmap, and diversification overlap labels.
+
+## Project Structure
+
+```text
+stock-prediction-dashboard/
+├── app.py                     # Streamlit UI (Beginner Mode & Quant Mode)
+├── ml_core.py                 # Cleaning, features, CV, calibration, SHAP, backtest, glossaries
+├── ai_briefing.py             # Optional Gemini structured briefing + guardrails + fallback
+├── news_sentiment.py          # Yahoo Finance news parser, sentiment & signal conflict check
+├── comparator.py              # Multi-stock alignment, Growth-of-100, drawdowns & correlation
+├── tests/
+│   ├── test_core.py           # Pipeline, leakage isolation, backtest, SHAP, calibration, glossary
+│   ├── test_ai_briefing.py    # Offline Gemini briefing, guardrails & fallback tests
+│   ├── test_news_sentiment.py # Offline yfinance news parsing, sentiment & conflict tests
+│   └── test_comparator.py     # Offline alignment, Growth-of-100, correlation & fetch error tests
+├── requirements.txt           # Runtime dependencies
+└── requirements-dev.txt       # Runtime + pinned pytest test dependency
+```
+
+## Run Locally (Windows PowerShell)
 
 ```powershell
 py -m venv .venv
-.venv\Scripts\activate
-python -m pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+
+# Optional: session-only Gemini key (never stored or committed; works offline without it)
+$env:GEMINI_API_KEY="your-key-here"
+
 python -m streamlit run app.py
 ```
 
-On macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate` then install and run as above.
+Run the offline test suite (30 tests, zero network or API calls required):
 
-The app will open in your browser. Select AAPL, MSFT, NVDA, RELIANCE.NS, etc. Internet connection is required to use the Yahoo Finance option.
+```powershell
+python -m pytest -q
+```
 
-## CSV source (if Yahoo Finance is blocked)
-Download public *3_Companies_OHLCV.csv* from:
-https://github.com/Sakibul786/stock-ohclv-dataset
+## Engineering Highlights (Why It Doesn't Claim 90% Accuracy)
 
-This repo describes daily Apple, Microsoft and Nvidia OHLCV observations for 2015–2025. Use **Upload CSV**. If a ticker column exists, the app offers a ticker selection. A CSV must contain `Date,Open,High,Low,Close,Volume` (case-insensitive). Do not combine securities without selecting one first. No real market dataset is bundled in this ZIP; the public repository and yfinance provide source data when available.
+- **Stationary ratio features**: Predictors use lagged returns, intraday/range percentages, volume ratios, moving-average ratios, RSI, and MACD scaled by price rather than raw price levels.
+- **Return targets over price levels**: Regression models predict next-day return (`Close(t+1)/Close(t) - 1`) and convert to price, always benchmarked against a No-change Baseline because raw price $R^2$ is inflated by autocorrelation.
+- **Boundary-gap chronological splits**: Train/validation/test partitions (70%/15%/15%) drop one boundary session between adjacent splits so `Close(t+1)` targets never span across partitions; walk-forward CV uses `TimeSeriesSplit(n_splits=5, gap=1)`.
+- **Pre-refit `Xte` isolation**: All held-out classification metrics, `prob_up`, `pred_up`, calibration scores, and backtest simulations are computed strictly from models trained before the full-data refit; full-data refitting is used only for the unverified live next-session forecast.
+- **Accuracy vs. fee-adjusted equity curves**: Even a small directional edge can trail Buy & Hold once per-side fees, slippage, and missed up days are applied in `run_backtest()`.
 
-## Design / important scientific precautions
-- **Next-day direction** = Close(t+1) > Close(t), evaluated using accuracy, balanced accuracy, precision, recall, F1, confusion matrix.
-- **Next-day price** = Close(t) × (1 + forecast return), with MAE, RMSE, R².
-- Lagged and technical features do not use future returns.
-- First 70% train, next 15% validation, final 15% test, chronological. Boundary rows with labels spanning partitions are excluded.
-- Model picked on *validation* accuracy; untouched held-out test results are then reported. Models are refit on all labeled data for latest available forecast only.
-- Compare direction models to **majority-class baseline** and price regressions to **no-change baseline**.
-- IQR outlier flags are descriptive; do not delete true market shocks without justification.
-- Models: Logistic Regression, Random Forest, HistGradientBoosting; Linear and Random Forest regression. XGBoost/LSTM are optional enhancements, not necessary to produce a credible project.
-- **Never claim a guaranteed 79%, 90%, etc. accuracy**. Results vary by stock and end date. Trading gains and profitability are not modeled.
+## Scope & Disclaimer
 
-## Suggested viva demonstration
-1. Choose stock and date range. Show candlestick + moving averages and trading-volume chart.
-2. Open EDA: identify missing rows, correlation of returns vs technical features, and IQR-flagged outliers.
-3. Show time-ordered train/validation/test periods; explain prevention of future-data leakage.
-4. Compare baseline, logistic, random forest, gradient boosting; discuss balanced accuracy and confusion matrix.
-5. Compare price predictions against last-close/no-change baseline; show actual vs predicted on untouched test dates.
-6. Show latest next-session direction probability and regression price estimate; clarify the result is unverified until the next session.
-
-## Files
-- `app.py`: interactive UI and graphs
-- `ml_core.py`: data cleaning, engineering, training, evaluation, forecasting
-- `requirements.txt`: Python dependencies
-- `tests/test_core.py`: small reproducible functional tests
-
-## Limitations
-Yahoo Finance's access, pricing adjustments and rate limits are outside the app's control. Neither future returns nor today's actual closing price for the following session are known at forecast time. This is an educational demo, not financial advice.
+This repository is strictly for educational analytics and historical simulation — there is no live broker order execution, and nothing displayed constitutes investment advice. `requirements.txt` pins `xgboost-cpu` for Windows/Linux environments; macOS users should swap `xgboost-cpu` for `xgboost`.
